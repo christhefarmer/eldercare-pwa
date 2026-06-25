@@ -2,6 +2,7 @@ import type { AppSyncResolverHandler } from 'aws-lambda';
 import { randomUUID } from 'crypto';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import {
+  DeleteCommand,
   DynamoDBDocumentClient,
   GetCommand,
   PutCommand,
@@ -192,6 +193,41 @@ async function inviteMember(sub: string, circleId: string, email: string, role: 
   return membership;
 }
 
+// Link an invited person's real Cognito sub to the placeholder Membership row
+// that inviteMember created. The caller is not a member yet (that's the point),
+// so authorization is by email match against a pending INVITED row for the
+// circle — the invite link carries the circleId as its token.
+async function acceptInvite(sub: string, email: string | undefined, circleId: string) {
+  if (!email) throw new UnauthorizedError('No email on identity');
+
+  const rows =
+    (
+      await ddb.send(
+        new QueryCommand({
+          TableName: MEMBERSHIP_TABLE,
+          KeyConditionExpression: 'circleId = :c',
+          ExpressionAttributeValues: { ':c': circleId },
+        }),
+      )
+    ).Items ?? [];
+
+  // Already linked (e.g. invite accepted twice): no-op, return current row.
+  const already = rows.find((r) => r.userId === sub);
+  if (already) return already;
+
+  const invite = rows.find((r) => r.status === 'INVITED' && r.email === email);
+  if (!invite) throw new UnauthorizedError('No pending invite for this account');
+
+  // userId is part of the Membership key, so we can't update it in place —
+  // delete the placeholder row and write a real one keyed on the caller's sub.
+  await ddb.send(
+    new DeleteCommand({ TableName: MEMBERSHIP_TABLE, Key: { circleId, userId: invite.userId } }),
+  );
+  const membership = { ...invite, userId: sub, status: 'ACTIVE' };
+  await ddb.send(new PutCommand({ TableName: MEMBERSHIP_TABLE, Item: membership }));
+  return membership;
+}
+
 async function listMembers(sub: string, circleId: string) {
   await assertMembership(MEMBERSHIP_TABLE, sub, circleId, 'VIEWER');
   return (
@@ -328,6 +364,8 @@ export const handler: AppSyncResolverHandler<Record<string, unknown>, unknown> =
           event.arguments.email as string,
           event.arguments.role as string,
         );
+      case 'acceptInvite':
+        return await acceptInvite(sub, identity?.claims?.email, event.arguments.circleId as string);
       case 'listMembers':
         return await listMembers(sub, event.arguments.circleId as string);
       case 'getCircleHistory':

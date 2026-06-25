@@ -74,6 +74,20 @@ const schema = a.schema({
       visibility: a.ref('NoteVisibility').required(),
       authorSub: a.string().required(),
     })
+    .secondaryIndexes((index) => [index('circleId').name('byCircle')])
+    .authorization((allow) => [allow.authenticated()]),
+
+  // Lightweight heartbeat so the sweep Lambda can detect "no check-in since
+  // 9am" WARN alerts. One row per (circle, member); lastSeenAt is bumped
+  // whenever that member is active. Alert-wiring against this is a follow-up.
+  Presence: a
+    .model({
+      circleId: a.id().required(),
+      userId: a.string().required(),
+      lastSeenAt: a.datetime().required(),
+    })
+    .identifier(['circleId', 'userId'])
+    .secondaryIndexes((index) => [index('circleId').name('byCircle')])
     .authorization((allow) => [allow.authenticated()]),
 
   Alert: a
@@ -127,6 +141,16 @@ const schema = a.schema({
       email: a.email().required(),
       role: a.ref('Role').required(),
     })
+    .returns(a.ref('Membership'))
+    .handler(a.handler.function(circleResolver))
+    .authorization((allow) => [allow.authenticated()]),
+
+  // Link an invited person to their placeholder Membership row once they sign
+  // in. The invite link carries the circleId as its token; the resolver
+  // authorizes by matching the caller's email to a pending INVITED row.
+  acceptInvite: a
+    .mutation()
+    .arguments({ circleId: a.id().required() })
     .returns(a.ref('Membership'))
     .handler(a.handler.function(circleResolver))
     .authorization((allow) => [allow.authenticated()]),
