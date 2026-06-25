@@ -15,7 +15,14 @@ export async function initAmplify(): Promise<boolean> {
   if (!loader) return false;
 
   try {
-    const outputs = (await loader()) as { default: Record<string, unknown> };
+    // Guard against a hanging import so a backend/config hiccup degrades to
+    // demo mode rather than leaving the splash spinning forever.
+    const outputs = (await Promise.race([
+      loader(),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('initAmplify timed out')), 8000),
+      ),
+    ])) as { default: Record<string, unknown> };
     Amplify.configure(outputs.default);
     configured = true;
     return true;

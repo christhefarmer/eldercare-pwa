@@ -8,18 +8,12 @@ import { auth } from './auth/resource';
 import { data } from './data/resource';
 import { circleResolver } from './functions/circle-resolver/resource';
 import { sweepAlerts } from './functions/sweep-alerts/resource';
-import { defineAuthChallenge } from './auth/define-auth-challenge/resource';
-import { createAuthChallenge } from './auth/create-auth-challenge/resource';
-import { verifyAuthChallengeResponse } from './auth/verify-auth-challenge-response/resource';
 
 const backend = defineBackend({
   auth,
   data,
   circleResolver,
   sweepAlerts,
-  defineAuthChallenge,
-  createAuthChallenge,
-  verifyAuthChallengeResponse,
 });
 
 // --- Table access + the literal table/index names every Lambda needs ---
@@ -31,7 +25,6 @@ const tables = backend.data.resources.tables;
 // only on the concrete construct, which is what Amplify actually creates.
 const circleResolverFn = backend.circleResolver.resources.lambda as LambdaFunction;
 const sweepAlertsFn = backend.sweepAlerts.resources.lambda as LambdaFunction;
-const createAuthChallengeFn = backend.createAuthChallenge.resources.lambda as LambdaFunction;
 
 tables.Membership.grantReadWriteData(circleResolverFn);
 tables.Medication.grantReadData(circleResolverFn);
@@ -54,10 +47,15 @@ const sharedEnv = {
   ALERT_CIRCLE_INDEX_NAME: 'byCircle',
   DAILY_SUMMARY_TABLE_NAME: tables.DailySummary.tableName,
   CARE_CIRCLE_TABLE_NAME: tables.CareCircle.tableName,
-  // Set a real verified SES sender once the domain/identity is set up;
+  // SES sender for invite emails sent by the resolver. Cognito now sends the
+  // sign-in OTP itself (managed EMAIL_OTP), so this is only the invite sender.
+  // Set a real verified SES address once the domain/identity is set up;
   // see amplify/README.md for the exact step.
-  OTP_SENDER_EMAIL: 'no-reply@example.com',
-  APP_URL: 'http://localhost:5173',
+  OTP_SENDER_EMAIL: process.env.SENDER_EMAIL ?? 'no-reply@example.com',
+  // Base URL used in invite email links. Set the APP_URL env var on the
+  // Amplify branch (Hosting console -> Environment variables) to the deployed
+  // domain; falls back to the local dev server.
+  APP_URL: process.env.APP_URL ?? 'http://localhost:5173',
   // Claude on Bedrock for the AI daily summary. Cross-region inference
   // profile by default; change region/profile to match your account.
   SUMMARY_MODEL_ID: 'us.anthropic.claude-haiku-4-5',
@@ -71,14 +69,13 @@ sweepAlertsFn.addEnvironment('DOSE_EVENT_TABLE_NAME', sharedEnv.DOSE_EVENT_TABLE
 sweepAlertsFn.addEnvironment('DOSE_EVENT_CIRCLE_INDEX_NAME', sharedEnv.DOSE_EVENT_CIRCLE_INDEX_NAME);
 sweepAlertsFn.addEnvironment('ALERT_TABLE_NAME', sharedEnv.ALERT_TABLE_NAME);
 
-// SES send permission for the OTP + invite emails (auth triggers + resolver).
+// SES send permission for the invite emails (resolver only — Cognito sends
+// the sign-in OTP itself via its managed EMAIL_OTP challenge).
 const sesPolicy = new PolicyStatement({
   actions: ['ses:SendEmail'],
   resources: ['*'],
 });
-createAuthChallengeFn.addToRolePolicy(sesPolicy);
 circleResolverFn.addToRolePolicy(sesPolicy);
-createAuthChallengeFn.addEnvironment('OTP_SENDER_EMAIL', sharedEnv.OTP_SENDER_EMAIL);
 
 // Bedrock InvokeModel for the AI daily summary (Claude Haiku). Scoped to
 // Anthropic foundation models + inference profiles across regions.

@@ -1,0 +1,38 @@
+# AWS Amplify Hosting build spec — Gen 2 full-stack (backend + frontend).
+#
+# The `backend` phase provisions the Amplify Gen 2 stack (Cognito, AppSync,
+# DynamoDB, Lambdas) for the connected branch and writes `amplify_outputs.json`
+# into the repo root. The `frontend` phase then runs the Vite build, which the
+# app's `src/lib/amplifyClient.ts` auto-detects to switch out of demo mode.
+#
+# Requirements in the Amplify console for this branch:
+#  - Service role with permissions to deploy the backend (Cognito/AppSync/
+#    DynamoDB/Lambda/SES/EventBridge/Bedrock).
+#  - Environment variables: APP_URL (the branch's hosted URL, used in invite
+#    email links) and SENDER_EMAIL (an SES-verified sender for invite emails).
+#  - A SPA rewrite rule (App settings -> Rewrites and redirects):
+#       Source: </^[^.]+$|\.(?!css|gif|ico|jpg|js|png|txt|svg|woff2?|webmanifest|json)([^.]+$)/>
+#       Target: /index.html      Type: 200 (Rewrite)
+#    so react-router deep links and PWA navigation resolve to index.html.
+version: 1
+backend:
+  phases:
+    build:
+      commands:
+        - npm ci
+        - npx ampx pipeline-deploy --branch $AWS_BRANCH --app-id $AWS_APP_ID
+frontend:
+  phases:
+    preBuild:
+      commands:
+        - npm ci
+    build:
+      commands:
+        - npm run build
+  artifacts:
+    baseDirectory: dist
+    files:
+      - '**/*'
+  cache:
+    paths:
+      - node_modules/**/*

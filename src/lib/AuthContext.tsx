@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { isAmplifyLive } from './amplifyClient';
+import { client, isAmplifyLive } from './amplifyClient';
 
 interface InviteToken {
   token: string;
@@ -77,7 +77,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       sendCode: async (email: string) => {
         if (live) {
           const { signIn } = await import('aws-amplify/auth');
-          await signIn({ username: email, options: { authFlowType: 'CUSTOM_WITHOUT_SRP' } });
+          // Managed Cognito passwordless: USER_AUTH flow, EMAIL_OTP challenge.
+          // Cognito emails the one-time code itself (no custom Lambda trigger).
+          await signIn({
+            username: email,
+            options: { authFlowType: 'USER_AUTH', preferredChallenge: 'EMAIL_OTP' },
+          });
         }
         setUserEmail(email);
       },
@@ -87,6 +92,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           const { confirmSignIn } = await import('aws-amplify/auth');
           const result = await confirmSignIn({ challengeResponse: code });
           if (!result.isSignedIn) throw new Error('Invalid or expired code');
+          // If the user arrived via an invite link (token === circleId), link
+          // their freshly-authenticated Cognito sub to the placeholder
+          // Membership row the inviter created. Best-effort: a failure here
+          // shouldn't block sign-in.
+          if (pendingInvite) {
+            try {
+              await client.mutations.acceptInvite({ circleId: pendingInvite.token });
+            } catch (err) {
+              console.warn('acceptInvite failed', err);
+            }
+          }
           setIsAuthenticated(true);
         } else {
           if (code !== DEMO_VALID_CODE) throw new Error('Invalid or expired code');

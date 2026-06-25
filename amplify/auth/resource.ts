@@ -1,20 +1,19 @@
 import { defineAuth } from '@aws-amplify/backend';
-import { defineAuthChallenge } from './define-auth-challenge/resource';
-import { createAuthChallenge } from './create-auth-challenge/resource';
-import { verifyAuthChallengeResponse } from './verify-auth-challenge-response/resource';
 
 /**
- * Email + 6-digit code, no password — Cognito's USER_AUTH/custom-challenge
- * flow driven by the three triggers below. Matches the Entry screen design
- * (email entry -> code entry -> verify) one-to-one.
+ * Standard Cognito passwordless sign-in: email + one-time code, using Cognito's
+ * *managed* EMAIL_OTP challenge (USER_AUTH flow) rather than custom Lambda
+ * triggers. Cognito generates and emails the code itself, so there are no
+ * define/create/verify-auth-challenge functions and no SES wiring for the OTP.
+ * Matches the Entry screen design (email entry -> code entry -> verify) 1:1.
  */
 export const auth = defineAuth({
   loginWith: {
-    email: true,
+    email: {
+      otpLogin: true,
+    },
   },
-  triggers: {
-    defineAuthChallenge,
-    createAuthChallenge,
-    verifyAuthChallengeResponse,
+  passwordlessOptions: {
+    preferredChallenge: 'EMAIL_OTP',
   },
 });
