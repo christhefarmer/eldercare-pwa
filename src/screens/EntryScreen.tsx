@@ -5,10 +5,14 @@ import { Button } from '../components/Button';
 import { Avatar } from '../components/Avatar';
 import { BrandMark, CheckIcon, ClockIcon, AlertCircleIcon, ChevronLeftIcon } from '../components/Icons';
 
-type Stage = 'email' | 'code' | 'error' | 'invite' | 'accepted' | 'expired';
+type Stage = 'form' | 'confirm' | 'invite' | 'accepted' | 'expired';
+type AuthMode = 'signin' | 'signup';
 
 const CODE_LENGTH = 6;
-const RESEND_SECONDS = 42;
+
+function errorName(e: unknown): string {
+  return e && typeof e === 'object' && 'name' in e ? String((e as { name: unknown }).name) : '';
+}
 
 export function EntryScreen() {
   const auth = useAuth();
@@ -16,11 +20,14 @@ export function EntryScreen() {
   const [params] = useSearchParams();
   const inviteToken = params.get('invite');
 
-  const [stage, setStage] = useState<Stage>('email');
+  const [stage, setStage] = useState<Stage>('form');
+  const [authMode, setAuthMode] = useState<AuthMode>('signin');
   const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [digits, setDigits] = useState<string[]>(Array(CODE_LENGTH).fill(''));
-  const [resendIn, setResendIn] = useState(RESEND_SECONDS);
-  const [emailError, setEmailError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [confirmError, setConfirmError] = useState(false);
+  const [busy, setBusy] = useState(false);
   const inputRefs = useRef<HTMLInputElement[]>([]);
 
   useEffect(() => {
@@ -31,22 +38,42 @@ export function EntryScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [inviteToken]);
 
-  useEffect(() => {
-    if (stage !== 'code') return;
-    setResendIn(RESEND_SECONDS);
-    const id = setInterval(() => setResendIn((s) => Math.max(0, s - 1)), 1000);
-    return () => clearInterval(id);
-  }, [stage]);
-
-  async function submitEmail() {
-    if (!email.trim()) return;
-    setEmailError(null);
+  async function submitForm() {
+    if (!email.trim() || !password) return;
+    setError(null);
+    setBusy(true);
     try {
-      await auth.sendCode(email);
-      setDigits(Array(CODE_LENGTH).fill(''));
-      setStage('code');
-    } catch {
-      setEmailError("Couldn't send a code to that address. Check it and try again.");
+      if (authMode === 'signin') {
+        await auth.signIn(email, password);
+        navigate('/dashboard');
+      } else {
+        const { needsConfirm } = await auth.signUp(email, password);
+        if (needsConfirm) {
+          setDigits(Array(CODE_LENGTH).fill(''));
+          setConfirmError(false);
+          setStage('confirm');
+        } else {
+          navigate('/dashboard');
+        }
+      }
+    } catch (e) {
+      const name = errorName(e);
+      if (name === 'UserNotConfirmedException') {
+        // Account exists but was never verified — send a fresh code and let
+        // them finish confirming.
+        try {
+          await auth.resendConfirmCode(email);
+        } catch {
+          /* ignore — they can resend from the confirm screen */
+        }
+        setDigits(Array(CODE_LENGTH).fill(''));
+        setConfirmError(false);
+        setStage('confirm');
+      } else {
+        setError(humanError(name, authMode));
+      }
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -78,26 +105,36 @@ export function EntryScreen() {
     inputRefs.current[Math.min(pasted.length, CODE_LENGTH - 1)]?.focus();
   }
 
-  async function verifyCode() {
+  async function confirmCode() {
+    setBusy(true);
+    setConfirmError(false);
     try {
-      await auth.verifyCode(digits.join(''));
+      await auth.confirmSignUp(email, password, digits.join(''));
       navigate('/dashboard');
     } catch {
-      setStage('error');
+      setConfirmError(true);
+    } finally {
+      setBusy(false);
     }
   }
 
   async function resendCode() {
     setDigits(Array(CODE_LENGTH).fill(''));
+    setConfirmError(false);
     try {
-      await auth.sendCode(email);
+      await auth.resendConfirmCode(email);
     } catch {
-      // already on the code screen; the user can retry Verify or back out
+      /* stay on the confirm screen; the user can retry */
     }
-    setStage('code');
+  }
+
+  function switchMode(next: AuthMode) {
+    setAuthMode(next);
+    setError(null);
   }
 
   const codeComplete = digits.every((d) => d !== '');
+  const isSignup = authMode === 'signup';
 
   return (
     <div
@@ -116,22 +153,22 @@ export function EntryScreen() {
           <span style={{ fontWeight: 800, fontSize: 20, letterSpacing: '-0.01em' }}>Kindred</span>
         </div>
 
-        {stage === 'email' && (
+        {stage === 'form' && (
           <div>
-            {(stage as Stage) === 'email' && (
-              <button
-                aria-label="Try the invite demo"
-                onClick={() => navigate('/?invite=demo-token-1')}
-                style={{ display: 'block', margin: '0 auto 18px', background: 'none', border: 'none', fontSize: 12, color: 'var(--text-muted)' }}
-              >
-                Have an invite link? <span style={{ color: 'var(--primary)', fontWeight: 600 }}>Try the demo</span>
-              </button>
-            )}
+            <button
+              aria-label="Try the invite demo"
+              onClick={() => navigate('/?invite=demo-token-1')}
+              style={{ display: 'block', margin: '0 auto 18px', background: 'none', border: 'none', fontSize: 12, color: 'var(--text-muted)' }}
+            >
+              Have an invite link? <span style={{ color: 'var(--primary)', fontWeight: 600 }}>Try the demo</span>
+            </button>
             <h1 style={{ fontSize: 26, fontWeight: 700, textAlign: 'center', margin: '0 0 8px', letterSpacing: '-0.01em' }}>
-              Welcome back
+              {isSignup ? 'Create your account' : 'Welcome back'}
             </h1>
             <p style={{ textAlign: 'center', color: 'var(--text-secondary)', fontSize: 16, margin: '0 0 28px' }}>
-              Enter your email and we'll send you a sign-in code.
+              {isSignup
+                ? 'Sign up with your email and a password.'
+                : 'Sign in with your email and password.'}
             </p>
             <label htmlFor="email" className="sr-only">
               Email address
@@ -143,41 +180,60 @@ export function EntryScreen() {
               placeholder="you@example.com"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && submitEmail()}
               style={inputStyle()}
             />
-            {emailError && (
-              <p role="alert" style={{ color: 'var(--urgent)', fontSize: 13, margin: '8px 0 0' }}>
-                {emailError}
+            <div style={{ height: 12 }} />
+            <label htmlFor="password" className="sr-only">
+              Password
+            </label>
+            <input
+              id="password"
+              type="password"
+              autoComplete={isSignup ? 'new-password' : 'current-password'}
+              placeholder="Password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && submitForm()}
+              style={inputStyle()}
+            />
+            {isSignup && (
+              <p style={{ color: 'var(--text-muted)', fontSize: 12, margin: '8px 2px 0' }}>
+                At least 8 characters, with an uppercase letter, a number, and a symbol.
+              </p>
+            )}
+            {error && (
+              <p role="alert" style={{ color: 'var(--urgent)', fontSize: 13, margin: '10px 0 0' }}>
+                {error}
               </p>
             )}
             <div style={{ height: 14 }} />
-            <Button height={58} onClick={submitEmail}>
-              Send code
+            <Button height={58} onClick={submitForm} disabled={busy || !email.trim() || !password}>
+              {busy ? 'Please wait…' : isSignup ? 'Create account' : 'Sign in'}
             </Button>
             <button
-              onClick={() => {}}
+              onClick={() => switchMode(isSignup ? 'signin' : 'signup')}
               style={{ display: 'block', margin: '20px auto 0', background: 'none', border: 'none', color: 'var(--primary)', fontWeight: 600, fontSize: 14 }}
             >
-              New here? Create an account
+              {isSignup ? 'Already have an account? Sign in' : 'New here? Create an account'}
             </button>
           </div>
         )}
 
-        {(stage === 'code' || stage === 'error') && (
+        {stage === 'confirm' && (
           <div>
             <button
-              onClick={() => setStage('email')}
-              aria-label="Back to email entry"
+              onClick={() => setStage('form')}
+              aria-label="Back to sign up"
               style={{ display: 'flex', alignItems: 'center', gap: 4, background: 'none', border: 'none', color: 'var(--text-secondary)', fontWeight: 600, marginBottom: 14, padding: 4, marginLeft: -4 }}
             >
               <ChevronLeftIcon size={18} /> Back
             </button>
             <h1 style={{ fontSize: 24, fontWeight: 700, margin: '0 0 8px', letterSpacing: '-0.01em' }}>
-              Enter your code
+              Confirm your email
             </h1>
             <p style={{ color: 'var(--text-secondary)', fontSize: 16, margin: '0 0 24px' }}>
-              We sent a 6-digit code to <strong>{email || 'your email'}</strong>.
+              We sent a 6-digit code to <strong>{email || 'your email'}</strong>. Enter it to finish creating
+              your account.
             </p>
 
             <div role="group" aria-label="6-digit verification code" style={{ display: 'flex', gap: 10, justifyContent: 'center' }}>
@@ -201,7 +257,7 @@ export function EntryScreen() {
                     fontSize: 24,
                     fontWeight: 700,
                     borderRadius: 13,
-                    border: stage === 'error' ? '2px solid var(--urgent)' : '2px solid var(--border-strong)',
+                    border: confirmError ? '2px solid var(--urgent)' : '2px solid var(--border-strong)',
                     background: 'var(--surface)',
                     color: 'var(--text)',
                   }}
@@ -209,7 +265,7 @@ export function EntryScreen() {
               ))}
             </div>
 
-            {stage === 'error' && (
+            {confirmError && (
               <div
                 role="alert"
                 style={{
@@ -231,27 +287,15 @@ export function EntryScreen() {
             )}
 
             <div style={{ height: 22 }} />
-            {stage === 'error' ? (
-              <Button height={58} onClick={resendCode}>
-                Send a new code
-              </Button>
-            ) : (
-              <Button height={58} onClick={verifyCode} disabled={!codeComplete}>
-                Verify
-              </Button>
-            )}
+            <Button height={58} onClick={confirmCode} disabled={busy || !codeComplete}>
+              {busy ? 'Please wait…' : 'Confirm & sign in'}
+            </Button>
 
-            {stage === 'code' && (
-              <p style={{ textAlign: 'center', color: 'var(--text-muted)', fontSize: 13, marginTop: 16 }}>
-                {resendIn > 0 ? (
-                  `Resend in 0:${String(resendIn).padStart(2, '0')}`
-                ) : (
-                  <button onClick={resendCode} style={{ background: 'none', border: 'none', color: 'var(--primary)', fontWeight: 600 }}>
-                    Resend code
-                  </button>
-                )}
-              </p>
-            )}
+            <p style={{ textAlign: 'center', color: 'var(--text-muted)', fontSize: 13, marginTop: 16 }}>
+              <button onClick={resendCode} style={{ background: 'none', border: 'none', color: 'var(--primary)', fontWeight: 600 }}>
+                Resend code
+              </button>
+            </p>
           </div>
         )}
 
@@ -299,16 +343,15 @@ export function EntryScreen() {
                 if (auth.mode === 'demo') {
                   setStage('accepted');
                 } else {
-                  // Real invite-token redemption (linking the invited email
-                  // to a Cognito sub) isn't wired into the backend yet — see
-                  // the placeholder-userId note in circle-resolver's
-                  // inviteMember. Fall back to a normal sign-in for now.
-                  auth.clearInvite();
-                  setStage('email');
+                  // Keep the invite pending; once they sign in or sign up it's
+                  // redeemed automatically (acceptInvite links their Cognito
+                  // sub to the placeholder Membership row).
+                  setAuthMode('signup');
+                  setStage('form');
                 }
               }}
             >
-              Accept & sign in
+              Accept & continue
             </Button>
             <p style={{ color: 'var(--text-muted)', fontSize: 13, marginTop: 14 }}>
               Invited by {auth.pendingInvite.invitedBy} · Expires in {auth.pendingInvite.expiresInDays} days
@@ -340,9 +383,8 @@ export function EntryScreen() {
               height={56}
               onClick={async () => {
                 // Reachable only in demo mode (see the accept button above) —
-                // sendCode/verifyCode are no-ops against the network here.
-                await auth.sendCode('invited-member@example.com');
-                await auth.verifyCode('123456');
+                // signIn is a no-op against the network here.
+                await auth.signIn('invited-member@example.com', 'demo');
                 auth.clearInvite();
                 navigate('/dashboard');
               }}
@@ -380,7 +422,7 @@ export function EntryScreen() {
               onClick={() => {
                 auth.clearInvite();
                 navigate('/');
-                setStage('email');
+                setStage('form');
               }}
               style={{ display: 'block', margin: '16px auto 0', background: 'none', border: 'none', color: 'var(--text-secondary)', fontWeight: 600, fontSize: 14 }}
             >
@@ -391,6 +433,22 @@ export function EntryScreen() {
       </div>
     </div>
   );
+}
+
+function humanError(name: string, mode: AuthMode): string {
+  if (mode === 'signin') {
+    if (name === 'NotAuthorizedException' || name === 'UserNotFoundException') {
+      return "That email or password isn't right.";
+    }
+    return "Couldn't sign you in. Check your details and try again.";
+  }
+  if (name === 'UsernameExistsException') {
+    return 'An account with this email already exists — try signing in instead.';
+  }
+  if (name === 'InvalidPasswordException' || name === 'InvalidParameterException') {
+    return 'Password needs at least 8 characters, with an uppercase letter, a number, and a symbol.';
+  }
+  return "Couldn't create your account. Check your details and try again.";
 }
 
 function inputStyle(): React.CSSProperties {

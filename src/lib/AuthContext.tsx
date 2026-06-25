@@ -11,13 +11,19 @@ interface InviteToken {
   expired: boolean;
 }
 
+interface SignUpResult {
+  needsConfirm: boolean;
+}
+
 interface AuthState {
   isAuthenticated: boolean;
   authReady: boolean;
   userEmail: string | null;
   mode: 'live' | 'demo';
-  sendCode: (email: string) => Promise<void>;
-  verifyCode: (code: string) => Promise<void>;
+  signIn: (email: string, password: string) => Promise<void>;
+  signUp: (email: string, password: string) => Promise<SignUpResult>;
+  confirmSignUp: (email: string, password: string, code: string) => Promise<void>;
+  resendConfirmCode: (email: string) => Promise<void>;
   signOut: () => void;
   pendingInvite: InviteToken | null;
   resolveInvite: (token: string) => void;
@@ -40,7 +46,16 @@ function lookupInvite(token: string): InviteToken {
   };
 }
 
-const DEMO_VALID_CODE = '123456';
+// After a live sign-in, link any pending invite (token === circleId) to the
+// freshly-authenticated Cognito sub. Best-effort: never blocks sign-in.
+async function redeemInviteIfAny(invite: InviteToken | null) {
+  if (!invite) return;
+  try {
+    await client.mutations.acceptInvite({ circleId: invite.token });
+  } catch (err) {
+    console.warn('acceptInvite failed', err);
+  }
+}
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const live = isAmplifyLive();
@@ -67,6 +82,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     })();
   }, [live]);
 
+  function rememberDemo(email: string) {
+    localStorage.setItem('kindred-auth', 'true');
+    localStorage.setItem('kindred-email', email);
+  }
+
   const value = useMemo<AuthState>(
     () => ({
       isAuthenticated,
@@ -74,42 +94,63 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       userEmail,
       mode: live ? 'live' : 'demo',
 
-      sendCode: async (email: string) => {
-        if (live) {
-          const { signIn } = await import('aws-amplify/auth');
-          // Managed Cognito passwordless: USER_AUTH flow, EMAIL_OTP challenge.
-          // Cognito emails the one-time code itself (no custom Lambda trigger).
-          await signIn({
-            username: email,
-            options: { authFlowType: 'USER_AUTH', preferredChallenge: 'EMAIL_OTP' },
-          });
-        }
+      signIn: async (email: string, password: string) => {
         setUserEmail(email);
+        if (!live) {
+          // Demo mode: any non-empty password signs you in.
+          if (!password) throw new Error('Enter a password');
+          rememberDemo(email);
+          setIsAuthenticated(true);
+          return;
+        }
+        const { signIn } = await import('aws-amplify/auth');
+        const result = await signIn({ username: email, password });
+        if (!result.isSignedIn) {
+          // Unconfirmed account, MFA, etc. Surface a clear error; the most
+          // common case (unconfirmed sign-up) is handled via the signUp path.
+          throw new Error(`Additional step required: ${result.nextStep.signInStep}`);
+        }
+        await redeemInviteIfAny(pendingInvite);
+        setIsAuthenticated(true);
       },
 
-      verifyCode: async (code: string) => {
-        if (live) {
-          const { confirmSignIn } = await import('aws-amplify/auth');
-          const result = await confirmSignIn({ challengeResponse: code });
-          if (!result.isSignedIn) throw new Error('Invalid or expired code');
-          // If the user arrived via an invite link (token === circleId), link
-          // their freshly-authenticated Cognito sub to the placeholder
-          // Membership row the inviter created. Best-effort: a failure here
-          // shouldn't block sign-in.
-          if (pendingInvite) {
-            try {
-              await client.mutations.acceptInvite({ circleId: pendingInvite.token });
-            } catch (err) {
-              console.warn('acceptInvite failed', err);
-            }
-          }
+      signUp: async (email: string, password: string): Promise<SignUpResult> => {
+        setUserEmail(email);
+        if (!live) {
+          // Demo mode: account creation is instant, no email verification.
+          rememberDemo(email);
           setIsAuthenticated(true);
-        } else {
-          if (code !== DEMO_VALID_CODE) throw new Error('Invalid or expired code');
-          localStorage.setItem('kindred-auth', 'true');
-          if (userEmail) localStorage.setItem('kindred-email', userEmail);
-          setIsAuthenticated(true);
+          return { needsConfirm: false };
         }
+        const { signUp } = await import('aws-amplify/auth');
+        const result = await signUp({
+          username: email,
+          password,
+          options: { userAttributes: { email } },
+        });
+        return { needsConfirm: !result.isSignUpComplete };
+      },
+
+      confirmSignUp: async (email: string, password: string, code: string) => {
+        if (!live) {
+          rememberDemo(email);
+          setIsAuthenticated(true);
+          return;
+        }
+        const { confirmSignUp, signIn } = await import('aws-amplify/auth');
+        await confirmSignUp({ username: email, confirmationCode: code });
+        // Cognito confirms but does not sign in — do it now with the password
+        // the user just set so they land straight in the app.
+        const result = await signIn({ username: email, password });
+        if (!result.isSignedIn) throw new Error('Could not sign in after confirmation');
+        await redeemInviteIfAny(pendingInvite);
+        setIsAuthenticated(true);
+      },
+
+      resendConfirmCode: async (email: string) => {
+        if (!live) return;
+        const { resendSignUpCode } = await import('aws-amplify/auth');
+        await resendSignUpCode({ username: email });
       },
 
       signOut: () => {
