@@ -159,9 +159,13 @@ async function inviteMember(sub: string, circleId: string, email: string, role: 
   // userId until the invited person actually signs in and an accept-invite
   // flow links it to their real Cognito sub. Wiring that token-resolution
   // mutation is a follow-up once this is deployed for real.
+  const placeholderUserId = `pending-${randomUUID()}`;
   const membership = {
     circleId,
-    userId: `pending-${randomUUID()}`,
+    userId: placeholderUserId,
+    // ownerSub mirrors userId for owner-based row auth; the placeholder holds
+    // until acceptInvite relinks both to the invitee's real Cognito sub.
+    ownerSub: placeholderUserId,
     email,
     name: email.split('@')[0],
     role,
@@ -223,7 +227,7 @@ async function acceptInvite(sub: string, email: string | undefined, circleId: st
   await ddb.send(
     new DeleteCommand({ TableName: MEMBERSHIP_TABLE, Key: { circleId, userId: invite.userId } }),
   );
-  const membership = { ...invite, userId: sub, status: 'ACTIVE' };
+  const membership = { ...invite, userId: sub, ownerSub: sub, status: 'ACTIVE' };
   await ddb.send(new PutCommand({ TableName: MEMBERSHIP_TABLE, Item: membership }));
   return membership;
 }
@@ -331,6 +335,7 @@ async function createCircle(
   const ownerMembership = {
     circleId: circle.id,
     userId: sub,
+    ownerSub: sub,
     email: email ?? 'unknown@example.com',
     name: email ? email.split('@')[0] : 'You',
     role: 'OWNER',

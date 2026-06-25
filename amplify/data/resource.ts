@@ -29,6 +29,10 @@ const schema = a.schema({
     .model({
       circleId: a.id().required(),
       userId: a.string().required(),
+      // Owner auth field. Mirrors userId (the member's Cognito sub) but is a
+      // non-key attribute: Amplify forbids using the sort key ('userId') as
+      // an owner @auth field, so owner-based row scoping lives here instead.
+      ownerSub: a.string().required(),
       email: a.email().required(),
       name: a.string().required(),
       role: a.ref('Role').required(),
@@ -37,7 +41,7 @@ const schema = a.schema({
       invitedAt: a.datetime(),
     })
     .identifier(['circleId', 'userId'])
-    .authorization((allow) => [allow.ownerDefinedIn('userId')]),
+    .authorization((allow) => [allow.ownerDefinedIn('ownerSub')]),
 
   Medication: a
     .model({
@@ -155,7 +159,7 @@ const schema = a.schema({
     .handler(a.handler.function(circleResolver))
     .authorization((allow) => [allow.authenticated()]),
 
-  // Membership's own auth is ownerDefinedIn('userId') — a direct list()
+  // Membership's own auth is ownerDefinedIn('ownerSub') — a direct list()
   // only ever returns the caller's own row, never the rest of the circle's
   // roster. The Members screen needs everyone, so that's a guarded op too.
   listMembers: a
